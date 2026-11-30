@@ -29,10 +29,12 @@ const socket = io();
 
 socket.on('welcome', (msg) => {
   myRole = msg.player;
+  window.__role = msg.player;
 });
 
 socket.on('state', (msg) => {
   state = msg;
+  window.__state = msg;
 });
 
 function sendKeys() {
