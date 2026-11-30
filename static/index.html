@@ -1,0 +1,123 @@
+<!DOCTYPE html>
+<html lang="cs">
+<head>
+<meta charset="utf-8">
+<title>Pong</title>
+<style>
+  html, body { margin: 0; padding: 0; background: #000; color: #fff; font-family: monospace; height: 100%; overflow: hidden; }
+  #wrap { display: flex; justify-content: center; align-items: center; height: 100%; }
+  canvas { background: #000; border: 2px solid #fff; }
+  #info { position: fixed; top: 8px; left: 8px; font-size: 14px; opacity: 0.7; }
+</style>
+</head>
+<body>
+<div id="wrap"><canvas id="game" width="800" height="600"></canvas></div>
+<div id="info">W/S nebo šipky nahoru/dolů</div>
+<script>
+const canvas = document.getElementById('game');
+const ctx = canvas.getContext('2d');
+const W = 800, H = 600;
+
+let state = null;
+let myRole = 0;
+const keys = { up: false, down: false };
+
+const proto = location.protocol === 'https:' ? 'wss' : 'ws';
+const socket = new WebSocket(proto + '://' + location.host + '/ws');
+
+socket.onmessage = (e) => {
+  let msg;
+  try { msg = JSON.parse(e.data); } catch (err) { return; }
+  if (msg.type === 'welcome') {
+    myRole = msg.player;
+  } else if (msg.type === 'state') {
+    state = msg;
+  }
+};
+
+function sendKeys() {
+  if (socket.readyState === WebSocket.OPEN) {
+    socket.send(JSON.stringify(keys));
+  }
+}
+
+window.addEventListener('keydown', (e) => {
+  let changed = false;
+  if (e.key === 'w' || e.key === 'W' || e.key === 'ArrowUp') {
+    if (!keys.up) { keys.up = true; changed = true; }
+  }
+  if (e.key === 's' || e.key === 'S' || e.key === 'ArrowDown') {
+    if (!keys.down) { keys.down = true; changed = true; }
+  }
+  if (changed) {
+    e.preventDefault();
+    sendKeys();
+  }
+});
+
+window.addEventListener('keyup', (e) => {
+  let changed = false;
+  if (e.key === 'w' || e.key === 'W' || e.key === 'ArrowUp') {
+    if (keys.up) { keys.up = false; changed = true; }
+  }
+  if (e.key === 's' || e.key === 'S' || e.key === 'ArrowDown') {
+    if (keys.down) { keys.down = false; changed = true; }
+  }
+  if (changed) {
+    sendKeys();
+  }
+});
+
+function draw() {
+  ctx.fillStyle = '#000';
+  ctx.fillRect(0, 0, W, H);
+
+  // středová čárkovaná čára
+  ctx.strokeStyle = '#fff';
+  ctx.lineWidth = 2;
+  ctx.setLineDash([10, 12]);
+  ctx.beginPath();
+  ctx.moveTo(W / 2, 0);
+  ctx.lineTo(W / 2, H);
+  ctx.stroke();
+  ctx.setLineDash([]);
+
+  if (state) {
+    // skóre
+    ctx.fillStyle = '#fff';
+    ctx.font = 'bold 64px monospace';
+    ctx.textAlign = 'center';
+    ctx.textBaseline = 'top';
+    ctx.fillText(state.scores.left, W / 4, 20);
+    ctx.fillText(state.scores.right, (3 * W) / 4, 20);
+
+    // pálky
+    ctx.fillRect(20, state.paddles.left, 10, 80);
+    ctx.fillRect(W - 30, state.paddles.right, 10, 80);
+
+    // míček
+    ctx.beginPath();
+    ctx.arc(state.ball.x, state.ball.y, 8, 0, Math.PI * 2);
+    ctx.fill();
+
+    // status
+    if (state.status) {
+      ctx.font = '24px monospace';
+      ctx.textAlign = 'center';
+      ctx.textBaseline = 'middle';
+      ctx.fillText(state.status, W / 2, H / 2);
+    }
+  } else {
+    ctx.fillStyle = '#fff';
+    ctx.font = '24px monospace';
+    ctx.textAlign = 'center';
+    ctx.textBaseline = 'middle';
+    ctx.fillText('Připojování...', W / 2, H / 2);
+  }
+
+  requestAnimationFrame(draw);
+}
+draw();
+</script>
+</body>
+</html>
