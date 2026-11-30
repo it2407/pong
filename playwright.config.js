@@ -12,7 +12,7 @@ export default defineConfig({
     baseURL: deployed ?? 'http://127.0.0.1:3210',
   },
   webServer: deployed ? undefined : {
-    command: 'uvicorn server:app --host 127.0.0.1 --port 3210',
+    command: 'python3 -m uvicorn server:app --host 127.0.0.1 --port 3210',
     reuseExistingServer: true,
     stdout: 'ignore',
   },

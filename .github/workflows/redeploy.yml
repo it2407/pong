@@ -1,0 +1,22 @@
+name: Redeploy
+
+# Restart the pong2 deployment after the Docker workflow publishes a new image.
+# Requires repository secret RANCHER_API_TOKEN (Rancher User API Token, "Bearer <token>").
+on:
+  workflow_run:
+    workflows: ["Docker"]
+    types: [ completed ]
+
+jobs:
+  restart:
+    if: github.event.workflow_run.conclusion == 'success' && github.event.workflow_run.head_branch == 'main'
+    runs-on: ubuntu-latest
+    steps:
+      - name: Rollout restart pong2 on school Rancher
+        run: |
+          curl -sk -X PATCH \
+            -H "Authorization: Bearer ${{ secrets.RANCHER_API_TOKEN }}" \
+            -H "Content-Type: application/merge-patch+json" \
+            -d '{"spec":{"template":{"metadata":{"annotations":{"redeploy.github.com/run":"'"$GITHUB_RUN_ID"'"}}}}}' \
+            "https://rancher.kube.sspu-opava.cz/k8s/clusters/c-m-7ms9l27s/apis/apps/v1/namespaces/gilik/deployments/pong2" \
+            -o /dev/null -w "rancher restart: %{http_code}\n"
