@@ -3,7 +3,8 @@ import random
 
 from contextlib import asynccontextmanager
 
-from fastapi import FastAPI, WebSocket, WebSocketDisconnect
+import socketio
+from fastapi import FastAPI
 from fastapi.staticfiles import StaticFiles
 
 W, H = 800, 600
@@ -119,12 +120,16 @@ def update():
 
 def snapshot():
     return {
-        "type": "state",
         "ball": {"x": state["ball"]["x"], "y": state["ball"]["y"]},
         "paddles": {"left": state["left_y"], "right": state["right_y"]},
         "scores": {"left": state["score_left"], "right": state["score_right"]},
         "status": state["status"],
     }
+
+
+# Socket.IO server - works over plain HTTP long polling too,
+# which is required behind the school reverse proxy.
+sio = socketio.AsyncServer(async_mode="asgi", cors_allowed_origins="*")
 
 
 async def game_loop():
@@ -133,21 +138,11 @@ async def game_loop():
         async with lock:
             update()
             snap = snapshot()
-            targets = []
-            if state["left"]:
-                targets.append(state["left"]["ws"])
-            if state["right"]:
-                targets.append(state["right"]["ws"])
-            targets.extend(list(state["spectators"]))
-        for ws in targets:
-            try:
-                await ws.send_json(snap)
-            except Exception:
-                pass
+        await sio.emit("state", snap)
 
 
 @asynccontextmanager
-async def lifespan(app):
+async def lifespan(api):
     task = asyncio.create_task(game_loop())
     try:
         yield
@@ -159,65 +154,57 @@ async def lifespan(app):
             pass
 
 
-app = FastAPI(lifespan=lifespan)
+api = FastAPI(lifespan=lifespan)
 
 
-@app.get("/healthz")
+@api.get("/healthz")
 async def healthz():
     return {"status": "ok"}
 
 
-@app.websocket("/ws")
-async def ws_endpoint(websocket: WebSocket):
-    await websocket.accept()
-    pid = None
-    role = 0
+@sio.event
+async def connect(sid, environ):
     async with lock:
+        pid = state["next_id"]
+        state["next_id"] += 1
         if state["left"] is None:
             role = 1
-            pid = state["next_id"]
-            state["next_id"] += 1
-            state["left"] = {"id": pid, "ws": websocket, "input": {"up": False, "down": False}}
+            state["left"] = {"id": pid, "sid": sid, "input": {"up": False, "down": False}}
         elif state["right"] is None:
             role = 2
-            pid = state["next_id"]
-            state["next_id"] += 1
-            state["right"] = {"id": pid, "ws": websocket, "input": {"up": False, "down": False}}
+            state["right"] = {"id": pid, "sid": sid, "input": {"up": False, "down": False}}
         else:
             role = 0
-            pid = state["next_id"]
-            state["next_id"] += 1
-            state["spectators"].add(websocket)
+            state["spectators"].add(sid)
 
-    await websocket.send_json({"type": "welcome", "player": role, "width": W, "height": H})
-
-    try:
-        while True:
-            data = await websocket.receive_json()
-            if role in (1, 2):
-                key = "left" if role == 1 else "right"
-                async with lock:
-                    p = state[key]
-                    if p is not None and p["id"] == pid:
-                        inp = p["input"]
-                        inp["up"] = bool(data.get("up", False))
-                        inp["down"] = bool(data.get("down", False))
-    except WebSocketDisconnect:
-        pass
-    except Exception:
-        pass
-    finally:
-        async with lock:
-            if role == 1:
-                if state["left"] is not None and state["left"]["id"] == pid:
-                    state["left"] = None
-            elif role == 2:
-                if state["right"] is not None and state["right"]["id"] == pid:
-                    state["right"] = None
-            else:
-                state["spectators"].discard(websocket)
-            if role in (1, 2):
-                reset_round()
+    await sio.emit("welcome", {"player": role, "width": W, "height": H}, to=sid)
 
 
-app.mount("/", StaticFiles(directory="static", html=True), name="static")
+@sio.event
+async def input(sid, data):  # noqa: A001 - event name is "input"
+    if not isinstance(data, dict):
+        return
+    async with lock:
+        for role, key in ((1, "left"), (2, "right")):
+            p = state[key]
+            if p is not None and p["sid"] == sid:
+                p["input"]["up"] = bool(data.get("up", False))
+                p["input"]["down"] = bool(data.get("down", False))
+                return
+
+
+@sio.event
+async def disconnect(sid):
+    async with lock:
+        if state["left"] is not None and state["left"]["sid"] == sid:
+            state["left"] = None
+        elif state["right"] is not None and state["right"]["sid"] == sid:
+            state["right"] = None
+        state["spectators"].discard(sid)
+        reset_round()
+
+
+api.mount("/", StaticFiles(directory="static", html=True), name="static")
+
+# Socket.IO lives on /socket.io, everything else falls through to FastAPI.
+app = socketio.ASGIApp(sio, other_asgi_app=api, socketio_path="/socket.io")
